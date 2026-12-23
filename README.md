@@ -16,7 +16,7 @@ Sort = HeapSort (V=3), Reduce = сумма `sin` по чётным `(int)(M2[i]/
 
 | Этап | Реализация в `lab5.c` |
 |---|---|
-| Generate | CPU, независимые зёрна `element_seed` (как в ЛР3) |
+| Generate | CPU: тот же поток `rand_r`, что в ЛР1, блоками через `rand_advance` (skip-ahead) — не зависит от потоков и совпадает с ЛР1/ЛР3 |
 | Map M1 | `#pragma omp target teams distribute parallel for map(tofrom: m1[0:n])` |
 | Map M2 | копия `M2` на CPU, затем `target teams distribute parallel for map(to: copy) map(from: m2)` |
 | Merge | `target teams distribute parallel for map(to: m1) map(tofrom: m2)` |
@@ -36,9 +36,9 @@ GPU-устройства и плагина offload этот же код испо
 ```sh
 make                                  # gcc -O3 -Wall -Werror -fopenmp -o lab5 lab5.c -lm
 
-OMP_NUM_THREADS=6 ./lab5 18000        # 100 экспериментов (~307 мс на host fallback)
-OMP_NUM_THREADS=6 ./lab5 800000       # ~3.07 с (seq 6.07 с; S ≈ 1.98)
-./lab5 18000 verify                   # 5 экспериментов, X совпадает с lab3
+OMP_NUM_THREADS=6 ./lab5 18000        # 100 экспериментов (~310 мс на host fallback)
+OMP_NUM_THREADS=6 ./lab5 800000       # ~2.8 с (seq 6.61 с; S ≈ 2.36)
+./lab5 18000 verify                   # 5 экспериментов, X совпадает с lab3/lab4/lab1
 ```
 
 ## Эксперименты

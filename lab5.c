@@ -12,7 +12,8 @@
  *
  * Технология GPGPU: OpenMP target offload (методичка допускает OpenMP).
  * Все этапы, кроме Generate, вынесены в target-регионы (на устройство):
- *   - Generate -- на CPU (как требует задание), с независимыми зёрнами;
+ *   - Generate -- на CPU (как требует задание): тот же поток rand_r, что в ЛР1,
+ *     но блоками через rand_advance (не зависит от числа потоков);
  *   - Map M1   -- target teams distribute parallel for;
  *   - Map M2   -- target teams distribute parallel for (чтение из копии);
  *   - Merge    -- target teams distribute parallel for;
@@ -55,15 +56,45 @@ static double uniform(unsigned int *seed, double lo, double hi)
     return lo + (hi - lo) * u;
 }
 
-/* Детерминированное зерно элемента: не зависит от числа потоков. */
-static unsigned int element_seed(unsigned int exp, unsigned int idx, unsigned int tag)
-{
-    unsigned int x = exp * 2654435761u + idx * 2246822519u + tag;
+/* --- Генерация, совпадающая с ЛР1 и не зависящая от числа потоков ---
+ * В ЛР1 значения порождались последовательным потоком rand_r: seed = номер
+ * эксперимента, сначала N вызовов для M1, затем N/2 для M2 (тот же seed).
+ * В glibc один вызов rand_r -- это три шага линейного конгруэнтного
+ * генератора next = next * 1103515245 + 12345 (mod 2^32). Поэтому состояние
+ * перед j-м вызовом можно вычислить независимо от предыдущих (пропустить j
+ * вызовов), а внутри блока вызывать обычный rand_r -- числа те же, что в ЛР1. */
+#define RAND_A 1103515245u
+#define RAND_C 12345u
 
-    x ^= x >> 16;
-    x *= 0x7feb352du;
-    x ^= x >> 15;
-    return x;
+/* Один вызов rand_r (glibc) = три шага ЛКГ. */
+static unsigned int rand3(unsigned int s)
+{
+    s = s * RAND_A + RAND_C;
+    s = s * RAND_A + RAND_C;
+    s = s * RAND_A + RAND_C;
+    return s;
+}
+
+/* Состояние seed после k вызовов rand_r (k >= 0): двоичное возведение
+ * аффинного преобразования f(x) = m*x + b (mod 2^32) в степень k. */
+static unsigned int rand_advance(unsigned int seed, long long k)
+{
+    unsigned int f0 = rand3(0u);
+    unsigned int f1 = rand3(1u);
+    unsigned int m = f1 - f0;       /* f(x) = m*x + b */
+    unsigned int b = f0;
+    unsigned int rm = 1u, rb = 0u;  /* накопленное f^k: x -> rm*x + rb */
+
+    while (k > 0) {
+        if (k & 1) {
+            rb = m * rb + b;
+            rm = m * rm;
+        }
+        b = m * b + b;
+        m = m * m;
+        k >>= 1;
+    }
+    return rm * seed + rb;
 }
 
 /* Просеивание вниз и пирамидальная сортировка: вызываются из target-региона,
@@ -149,16 +180,34 @@ static double run_experiments(int experiments, int verify, int n, int n2,
 
         ts = omp_get_wtime();
 
-        /* --- Generate (CPU): у каждого элемента своё зерно --- */
-        #pragma omp parallel for default(none) shared(m1, n, exp)
-        for (j = 0; j < n; j++) {
-            unsigned int seed = element_seed((unsigned int)exp, (unsigned int)j, 0u);
-            m1[j] = uniform(&seed, 1.0, GEN_A);
-        }
-        #pragma omp parallel for default(none) shared(m2, n2, exp)
-        for (j = 0; j < n2; j++) {
-            unsigned int seed = element_seed((unsigned int)exp, (unsigned int)j, 0x5bd1e995u);
-            m2[j] = uniform(&seed, GEN_A, 10.0 * GEN_A);
+        /* --- Generate (CPU): тот же поток rand_r, что в ЛР1, но блоками:
+         * блок потока tid -- [lo, hi); состояние rand_r на позиции lo
+         * вычисляется rand_advance (пропуск lo вызовов), поэтому результат
+         * не зависит от числа потоков и совпадает с ЛР1. --- */
+        #pragma omp parallel
+        {
+            int tid = omp_get_thread_num();
+            int nt = omp_get_num_threads();
+            unsigned int seed0 = (unsigned int)exp;
+            int lo, hi, jj;
+            unsigned int s;
+
+            lo = (int)((long long)n * tid / nt);
+            hi = (int)((long long)n * (tid + 1) / nt);
+            if (lo < hi) {
+                s = rand_advance(seed0, lo);
+                for (jj = lo; jj < hi; jj++) {
+                    m1[jj] = uniform(&s, 1.0, GEN_A);
+                }
+            }
+            lo = (int)((long long)n2 * tid / nt);
+            hi = (int)((long long)n2 * (tid + 1) / nt);
+            if (lo < hi) {
+                s = rand_advance(seed0, (long long)n + lo);
+                for (jj = lo; jj < hi; jj++) {
+                    m2[jj] = uniform(&s, GEN_A, 10.0 * GEN_A);
+                }
+            }
         }
         stage[0] += omp_get_wtime() - ts;
 
