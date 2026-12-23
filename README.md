@@ -1,0 +1,70 @@
+# Лабораторная работа №5 — «Высокопроизводительные вычисления»
+
+Изучение технологий GPGPU.
+
+Та же задача и вариант, что в ЛР №1–4; этапы Map (M1, M2), Merge, Sort и Reduce
+вынесены в target-регионы OpenMP (OpenMP target offload — технология GPGPU,
+допускается методичкой). Generate остаётся на CPU.
+
+## Вариант
+
+`A = Ф·И·О = 14 · 7 · 8 = 784`, `A mod 47 = 32`: Map M1 = `(x/π)³` (V=5),
+Map M2 = `|sin(M2[i]+M2[i-1])|` (V=1), Merge = умножение (V=3),
+Sort = HeapSort (V=3), Reduce = сумма `sin` по чётным `(int)(M2[i]/min)`.
+
+## Что сделано (GPGPU: OpenMP target offload)
+
+| Этап | Реализация в `lab5.c` |
+|---|---|
+| Generate | CPU, независимые зёрна `element_seed` (как в ЛР3) |
+| Map M1 | `#pragma omp target teams distribute parallel for map(tofrom: m1[0:n])` |
+| Map M2 | копия `M2` на CPU, затем `target teams distribute parallel for map(to: copy) map(from: m2)` |
+| Merge | `target teams distribute parallel for map(to: m1) map(tofrom: m2)` |
+| Sort | `target teams distribute parallel for` по 2 половинам (вызов `heap_sort` помечен `declare target`), затем слияние половин |
+| Reduce | два `target`-цикла: `reduction(min:mn)` и `reduction(+:x)` |
+
+`declare target` — для `sift_down`/`heap_sort`, вызываемых из target-региона.
+
+**Среда:** в используемой WSL2 нет доступных устройств/рантаймов GPGPU
+(OpenCL/CUDA/HIP не установлены), поэтому gcc исполняет target-регионы по
+host fallback — на CPU (методичка допускает вычисления на CPU). При наличии
+GPU-устройства и плагина offload этот же код исполняет target-регионы на
+устройстве. В `stderr` печатается время по этапам (`stage_ms: …`).
+
+## Сборка и запуск
+
+```sh
+make                                  # gcc -O3 -Wall -Werror -fopenmp -o lab5 lab5.c -lm
+
+OMP_NUM_THREADS=6 ./lab5 18000        # 100 экспериментов (~307 мс на host fallback)
+OMP_NUM_THREADS=6 ./lab5 800000       # ~3.07 с (seq 6.07 с; S ≈ 1.98)
+./lab5 18000 verify                   # 5 экспериментов, X совпадает с lab3
+```
+
+## Эксперименты
+
+```sh
+python3 scripts/lab5.py series --threads 6 --repeats 5 --out results/series_lab5.csv
+~/.venvs/lab1/bin/python scripts/lab5.py plot
+```
+
+Базовые значения `seq`/`OpenMP` берутся из `results/lab3_series_N.csv` (данные
+ЛР3). Скрипт сохраняет `series_lab5.csv` (медиана, 95% ДИ, ускорение) и
+`stages_lab5.csv` (время по этапам); графики — `compare_lab5.png`,
+`stage_shares_lab5.png`.
+
+## Структура проекта
+
+```
+lab5.c              — программа (OpenMP target offload)
+Makefile            — сборка
+scripts/lab5.py     — серия по N с 95% ДИ, этапы, графики
+results/            — series_lab5.csv, stages_lab5.csv, lab3_series_N.csv, PNG
+docs/report.md      — черновик отчёта
+docs/demo.md        — сценарий демонстрации
+```
+
+## Отчёт
+
+Постановка, реализация этапов на target, время/ускорение, доли этапов,
+накладные расходы, доверительный интервал, выводы — в `docs/report.md`.
