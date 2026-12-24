@@ -2,13 +2,16 @@
  * Лабораторная работа №5. Высокопроизводительные вычисления.
  * Изучение технологий GPGPU.
  *
- * Та же задача и вариант, что в ЛР1-ЛР4:
- *   Map M1  (табл. 1, B=7, V=5) : M1[i] = (M1[i] / pi)^3
+ * Та же задача и вариант, что в ЛР1-ЛР4 (вариант 768):
+ *   Map M1  (табл. 1, B=7, V=3) : M1[i] = |tanh(M1[i]) - 1|
  *   Map M2  (табл. 2, B=8, V=1) : M2[i] = |sin(M2[i] + M2[i-1])|
- *   Merge   (табл. 3, B=6, V=3) : M2[i] = M1[i] * M2[i]
- *   Sort    (табл. 4, B=6, V=3) : пирамидальная сортировка (HeapSort)
+ *   Merge   (табл. 3, B=6, V=5) : M2[i] = min(M1[i], M2[i])
+ *   Sort    (табл. 4, B=6, V=5) : сортировка вставками (Insertion sort)
  *   Reduce                      : сумма sin(M2[i]) для элементов, у которых
  *                                 целая часть M2[i] / min(M2) чётна
+ *
+ * Поправки против вырождения (как в ЛР1): диапазон M1 -- [0.01, 3],
+ * в Map M1 берётся модуль |tanh(x) - 1|.
  *
  * Технология GPGPU: OpenMP target offload (методичка допускает OpenMP).
  * Все этапы, кроме Generate, вынесены в target-регионы (на устройство):
@@ -39,10 +42,12 @@
 #include <math.h>
 #include <omp.h>
 
-#define PI 3.14159265358979323846
+/* A = 768 (таблица вариантов). Граница диапазона M2 на этапе Generate. */
+#define GEN_A 768.0
 
-/* A = Ф*И*О. Используется как граница диапазона на этапе Generate. */
-#define GEN_A 784.0
+/* Диапазон M1 (изменён с [1, A] против вырождения tanh, см. ЛР1). */
+#define M1_LO 0.01
+#define M1_HI 3.0
 
 #ifndef EXPERIMENTS
 #define EXPERIMENTS 100
@@ -97,48 +102,22 @@ static unsigned int rand_advance(unsigned int seed, long long k)
     return rm * seed + rb;
 }
 
-/* Просеивание вниз и пирамидальная сортировка: вызываются из target-региона,
- * поэтому помечены declare target. */
+/* Этап Sort (табл. 4, V=5): сортировка вставками; вызывается из
+ * target-региона, поэтому помечена declare target. */
 #pragma omp declare target
-static void sift_down(double *a, long long root, long long end)
+static void insertion_sort(double *a, int n)
 {
-    while (2 * root + 1 <= end) {
-        long long child = 2 * root + 1;
-        long long swap_to = root;
+    int i, j;
 
-        if (a[swap_to] < a[child]) {
-            swap_to = child;
-        }
-        if (child + 1 <= end && a[swap_to] < a[child + 1]) {
-            swap_to = child + 1;
-        }
-        if (swap_to == root) {
-            return;
-        }
-        {
-            double tmp = a[root];
-            a[root] = a[swap_to];
-            a[swap_to] = tmp;
-        }
-        root = swap_to;
-    }
-}
+    for (i = 1; i < n; i++) {
+        double key = a[i];
 
-static void heap_sort(double *a, int n)
-{
-    long long start, end;
-
-    if (n < 2) {
-        return;
-    }
-    for (start = (long long)(n - 2) / 2; start >= 0; start--) {
-        sift_down(a, start, (long long)n - 1);
-    }
-    for (end = (long long)n - 1; end > 0; end--) {
-        double tmp = a[end];
-        a[end] = a[0];
-        a[0] = tmp;
-        sift_down(a, 0, end - 1);
+        j = i - 1;
+        while (j >= 0 && a[j] > key) {
+            a[j + 1] = a[j];
+            j--;
+        }
+        a[j + 1] = key;
     }
 }
 #pragma omp end declare target
@@ -197,7 +176,7 @@ static double run_experiments(int experiments, int verify, int n, int n2,
             if (lo < hi) {
                 s = rand_advance(seed0, lo);
                 for (jj = lo; jj < hi; jj++) {
-                    m1[jj] = uniform(&s, 1.0, GEN_A);
+                    m1[jj] = uniform(&s, M1_LO, M1_HI);
                 }
             }
             lo = (int)((long long)n2 * tid / nt);
@@ -213,11 +192,10 @@ static double run_experiments(int experiments, int verify, int n, int n2,
 
         ts = omp_get_wtime();
 
-        /* --- Map M1 (устройство): (x / pi)^3 --- */
+        /* --- Map M1 (устройство): |tanh(x) - 1| --- */
         #pragma omp target teams distribute parallel for map(tofrom: m1[0:n])
         for (j = 0; j < n; j++) {
-            double t = m1[j] / PI;
-            m1[j] = t * t * t;
+            m1[j] = fabs(tanh(m1[j]) - 1.0);
         }
 
         /* --- Копия M2 (CPU) и Map M2 (устройство): |sin(x[i] + x[i-1])| --- */
@@ -233,11 +211,11 @@ static double run_experiments(int experiments, int verify, int n, int n2,
         stage[1] += omp_get_wtime() - ts;
 
         ts = omp_get_wtime();
-        /* --- Merge (устройство): M2[i] = M1[i] * M2[i] --- */
+        /* --- Merge (устройство): M2[i] = min(M1[i], M2[i]) --- */
         #pragma omp target teams distribute parallel for \
             map(to: m1[0:n2]) map(tofrom: m2[0:n2])
         for (j = 0; j < n2; j++) {
-            m2[j] = m1[j] * m2[j];
+            m2[j] = (m1[j] < m2[j]) ? m1[j] : m2[j];
         }
         stage[2] += omp_get_wtime() - ts;
 
@@ -246,9 +224,9 @@ static double run_experiments(int experiments, int verify, int n, int n2,
         #pragma omp target teams distribute parallel for map(tofrom: m2[0:n2])
         for (k = 0; k < 2; k++) {
             if (k == 0) {
-                heap_sort(m2, nl);
+                insertion_sort(m2, nl);
             } else {
-                heap_sort(m2 + nl, nr);
+                insertion_sort(m2 + nl, nr);
             }
         }
         merge_sorted(m2, nl, m2 + nl, nr, m2_tmp);
