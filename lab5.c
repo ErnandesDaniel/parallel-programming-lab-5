@@ -10,8 +10,11 @@
  *   Reduce                      : сумма sin(M2[i]) для элементов, у которых
  *                                 целая часть M2[i] / min(M2) чётна
  *
- * Поправки против вырождения (как в ЛР1): диапазон M1 -- [0.01, 3],
- * в Map M1 берётся модуль |tanh(x) - 1|.
+ * Поправки против вырождения (как в ЛР1, п. 1.5 методички):
+ *   - диапазон M1 -- [0.01, 3] (при [1, A] tanh(x) при x >= ~19 равен 1.0
+ *     в double и ~97.7 % M1 обнулялись бы);
+ *   - в Map M1 берётся модуль |tanh(x) - 1| (иначе M1 <= 0 <= M2 и min
+ *     всегда выбирал бы M1).
  *
  * Технология GPGPU: OpenMP target offload (методичка допускает OpenMP).
  * Все этапы, кроме Generate, вынесены в target-регионы (на устройство):
@@ -211,7 +214,9 @@ static double run_experiments(int experiments, int verify, int n, int n2,
         stage[1] += omp_get_wtime() - ts;
 
         ts = omp_get_wtime();
-        /* --- Merge (устройство): M2[i] = min(M1[i], M2[i]) --- */
+        /* --- Merge (устройство): M2[i] = min(M1[i], M2[i]); M2 по условию
+         * длины N/2, общие индексы M1 и M2 -- 0..n2-1 (вторая половина M1
+         * после Map в Merge не участвует) --- */
         #pragma omp target teams distribute parallel for \
             map(to: m1[0:n2]) map(tofrom: m2[0:n2])
         for (j = 0; j < n2; j++) {
@@ -290,7 +295,7 @@ int main(int argc, char *argv[])
         verify = 1;
     }
     experiments = verify ? VERIFY_EXPERIMENTS : EXPERIMENTS;
-    n2 = n / 2;
+    n2 = n / 2;   /* размер M2 по условию задачи: N/2 */
 
     m1 = (double *)malloc((size_t)n * sizeof(double));
     m2 = (double *)malloc((size_t)n2 * sizeof(double));
