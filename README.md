@@ -8,9 +8,12 @@
 
 ## Вариант
 
-`A = Ф·И·О = 14 · 7 · 8 = 784`, `A mod 47 = 32`: Map M1 = `(x/π)³` (V=5),
-Map M2 = `|sin(M2[i]+M2[i-1])|` (V=1), Merge = умножение (V=3),
-Sort = HeapSort (V=3), Reduce = сумма `sin` по чётным `(int)(M2[i]/min)`.
+`A = 768`, `A mod 47 = 16`: Map M1 = `|tanh(x) − 1|` (V=3),
+Map M2 = `|sin(M2[i]+M2[i-1])|` (V=1), Merge = `min(M1, M2)` (V=5),
+Sort = сортировка вставками (V=5), Reduce = сумма `sin` по чётным
+`(int)(M2[i]/min)`. Диапазоны Generate: `M1` — `[0.01, 3]`,
+`M2` — `[A, 10·A] = [768, 7680]`. Поправки против вырождения (диапазон M1 и
+модуль в Map M1) — см. README ЛР1.
 
 ## Что сделано (GPGPU: OpenMP target offload)
 
@@ -20,10 +23,10 @@ Sort = HeapSort (V=3), Reduce = сумма `sin` по чётным `(int)(M2[i]/
 | Map M1 | `#pragma omp target teams distribute parallel for map(tofrom: m1[0:n])` |
 | Map M2 | копия `M2` на CPU, затем `target teams distribute parallel for map(to: copy) map(from: m2)` |
 | Merge | `target teams distribute parallel for map(to: m1) map(tofrom: m2)` |
-| Sort | `target teams distribute parallel for` по 2 половинам (вызов `heap_sort` помечен `declare target`), затем слияние половин |
+| Sort | `target teams distribute parallel for` по 2 половинам (вызов `insertion_sort` помечен `declare target`), затем слияние половин |
 | Reduce | два `target`-цикла: `reduction(min:mn)` и `reduction(+:x)` |
 
-`declare target` — для `sift_down`/`heap_sort`, вызываемых из target-региона.
+`declare target` — для `insertion_sort`, вызываемой из target-региона.
 
 **Среда:** в используемой WSL2 нет доступных устройств/рантаймов GPGPU
 (OpenCL/CUDA/HIP не установлены), поэтому gcc исполняет target-регионы по
@@ -36,9 +39,8 @@ GPU-устройства и плагина offload этот же код испо
 ```sh
 make                                  # gcc -O3 -Wall -Werror -fopenmp -o lab5 lab5.c -lm
 
-OMP_NUM_THREADS=6 ./lab5 18000        # 100 экспериментов (~310 мс на host fallback)
-OMP_NUM_THREADS=6 ./lab5 800000       # ~2.8 с (seq 6.61 с; S ≈ 2.36)
-./lab5 18000 verify                   # 5 экспериментов, X совпадает с lab3/lab4/lab1
+OMP_NUM_THREADS=6 ./lab5 N            # 100 экспериментов
+./lab5 N verify                       # 5 экспериментов, X совпадает с lab3/lab4/lab1
 ```
 
 ## Эксперименты
